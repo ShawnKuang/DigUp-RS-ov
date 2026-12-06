@@ -762,7 +762,7 @@ fn model_speed(args: &Arguments) -> Result<(), String> {
         let started = Instant::now();
         let model = open_embedder()?;
         let load = started.elapsed().as_secs_f64();
-        let measured = modelspeed::measure(model.as_ref(), tries, None)?;
+        let measured = modelspeed::measure(&*model, tries, None)?;
         drop(model);
         let mut fields = serde_json::Map::new();
         fields.insert("event".into(), serde_json::json!("speed"));
@@ -820,7 +820,7 @@ fn model_speed(args: &Arguments) -> Result<(), String> {
     let model = open_embedder()?;
     let mut load = loading.elapsed().as_secs_f64();
     let measured = modelspeed::measure(
-        model.as_ref(),
+        &*model,
         tries,
         alone.as_ref().map(|(alone, _)| alone.total()),
     )?;

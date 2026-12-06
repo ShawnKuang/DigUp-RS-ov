@@ -666,6 +666,12 @@ fn unfinished_files(state: &Serve) -> i64 {
 /// `modelReady`: `embedderSource() == nil || LlamaModels.complete` — the
 /// portable source is always known (the in-process model), so it's the files.
 fn model_ready() -> bool {
+    // The OpenVINO worker loads its own IR and reports readiness with its ready line; an
+    // OpenVINO deployment carries no llama.cpp GGUF files, so asking LlamaModels here would
+    // leave the daemon waiting forever.
+    if digup_runtime::embedder_is_openvino() {
+        return true;
+    }
     LlamaModels::complete()
 }
 

@@ -97,7 +97,7 @@ pub fn worker_service(text_only: bool) -> i32 {
         };
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         let inputs = swift_cast_inputs(request.get("inputs"));
-        let reply = handle(embedder.as_ref(), &request, &inputs, &id, &info_fields);
+        let reply = handle(&*embedder, &request, &inputs, &id, &info_fields);
         match reply {
             Ok(reply) => emit(&reply),
             Err(error) => {
