@@ -44,21 +44,27 @@ pub struct IndexOptions {
     pub audio_hop: f64,
 }
 
-
 /// The fork's deployment knob: DigUp's token budgets are compile-time defaults here, but our
 /// OpenVINO index was stamped at photo70 (the Swift fork's Settings default), so the deployed
 /// build must answer the same fingerprint or every existing index refuses itself.
 /// Unset environment = the engine's own numbers, byte for byte (the parity suites run unset).
 fn env_budget(name: &str, default: i64) -> i64 {
     const LEGAL: [i64; 5] = [70, 140, 280, 560, 1120];
-    match std::env::var(name).ok().and_then(|v| v.trim().parse::<i64>().ok()) {
+    match std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+    {
         Some(v) if LEGAL.contains(&v) => v,
         _ => default,
     }
 }
 
 fn env_seconds_default(name: &str, default: f64) -> f64 {
-    std::env::var(name).ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(default)
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(default)
 }
 
 impl Default for IndexOptions {
