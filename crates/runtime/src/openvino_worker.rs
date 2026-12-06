@@ -208,6 +208,15 @@ pub struct OpenVinoWorker {
     text_only: bool,
 }
 
+impl std::fmt::Debug for OpenVinoWorker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenVinoWorker")
+            .field("info", &self.info)
+            .field("text_only", &self.text_only)
+            .finish_non_exhaustive()
+    }
+}
+
 impl OpenVinoWorker {
     /// Start the worker (DIGUP_EMBEDDER=openvino must have selected this runtime) and wait
     /// for its ready line. text_only is passed as --text-only: queries and text-only indexing
@@ -306,6 +315,7 @@ impl OpenVinoWorker {
     /// length and the per-input errors are all checked against what was asked. A mismatch is a
     /// protocol error, never a silently short vector list (dim/count ride every reply for
     /// exactly this check).
+    #[allow(clippy::type_complexity)]
     fn rows(&self, reply: &Value, expected: usize) -> Result<(Vec<Vec<f32>>, Vec<Option<String>>)> {
         let dim = reply
             .get("dim")
@@ -602,7 +612,7 @@ impl Connection {
             .lines
             .as_ref()
             .ok_or_else(|| Error::worker("the OpenVINO worker is closed"))?;
-        loop {
+        {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(Error::worker(format!(
