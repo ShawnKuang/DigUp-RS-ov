@@ -44,6 +44,23 @@ pub struct IndexOptions {
     pub audio_hop: f64,
 }
 
+
+/// The fork's deployment knob: DigUp's token budgets are compile-time defaults here, but our
+/// OpenVINO index was stamped at photo70 (the Swift fork's Settings default), so the deployed
+/// build must answer the same fingerprint or every existing index refuses itself.
+/// Unset environment = the engine's own numbers, byte for byte (the parity suites run unset).
+fn env_budget(name: &str, default: i64) -> i64 {
+    const LEGAL: [i64; 5] = [70, 140, 280, 560, 1120];
+    match std::env::var(name).ok().and_then(|v| v.trim().parse::<i64>().ok()) {
+        Some(v) if LEGAL.contains(&v) => v,
+        _ => default,
+    }
+}
+
+fn env_seconds_default(name: &str, default: f64) -> f64 {
+    std::env::var(name).ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(default)
+}
+
 impl Default for IndexOptions {
     fn default() -> Self {
         Self {
@@ -62,11 +79,11 @@ impl Default for IndexOptions {
             excluded_extensions: HashSet::new(),
             min_image_side: 256,
             min_page_text: 200,
-            photo_budget: 140,
-            screenshot_budget: 280,
-            page_budget: 280,
-            frame_budget: 70,
-            frame_interval: 3.0,
+            photo_budget: env_budget("DIGUP_PHOTO_BUDGET", 140),
+            screenshot_budget: env_budget("DIGUP_SCREENSHOT_BUDGET", 280),
+            page_budget: env_budget("DIGUP_PAGE_BUDGET", 280),
+            frame_budget: env_budget("DIGUP_FRAME_BUDGET", 70),
+            frame_interval: env_seconds_default("DIGUP_FRAME_INTERVAL", 3.0),
             audio_window: 30.0,
             audio_hop: 25.0,
         }
