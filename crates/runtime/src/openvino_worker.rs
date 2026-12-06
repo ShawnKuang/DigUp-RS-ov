@@ -612,31 +612,23 @@ impl Connection {
             .lines
             .as_ref()
             .ok_or_else(|| Error::worker("the OpenVINO worker is closed"))?;
-        {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(Error::worker(format!(
-                    "the OpenVINO worker didn't {phase} within {} s",
-                    timeout.as_secs_f64()
-                )));
-            }
-            match receiver.recv_timeout(remaining) {
-                Ok(Ok(line)) => return Ok(line),
-                Ok(Err(error)) => {
-                    return Err(Error::io(Path::new("the OpenVINO worker's stdout"), error))
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    return Err(Error::worker(format!(
-                        "the OpenVINO worker didn't {phase} within {} s",
-                        timeout.as_secs_f64()
-                    )))
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err(Error::worker(format!(
-                        "the OpenVINO worker exited before it could {phase}"
-                    )))
-                }
-            }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::worker(format!(
+                "the OpenVINO worker didn't {phase} within {} s",
+                timeout.as_secs_f64()
+            )));
+        }
+        match receiver.recv_timeout(remaining) {
+            Ok(Ok(line)) => Ok(line),
+            Ok(Err(error)) => Err(Error::io(Path::new("the OpenVINO worker's stdout"), error)),
+            Err(RecvTimeoutError::Timeout) => Err(Error::worker(format!(
+                "the OpenVINO worker didn't {phase} within {} s",
+                timeout.as_secs_f64()
+            ))),
+            Err(RecvTimeoutError::Disconnected) => Err(Error::worker(format!(
+                "the OpenVINO worker exited before it could {phase}"
+            ))),
         }
     }
 
