@@ -41,6 +41,7 @@ use digup_core::options::IndexOptions;
 use digup_core::{IndexStore, CODE_FILE, MAIN_FILE};
 use digup_runtime::indexer::{Event, Indexer, Step};
 use digup_runtime::model_info;
+use digup_runtime::models::LlamaModels;
 use digup_runtime::worker::Embedder;
 
 use crate::emit::emit;
