@@ -1,0 +1,126 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/native",
+    "crates/runtime",
+    "crates/services",
+    "crates/cli",
+    "crates/server",
+    "crates/platform",
+]
+# The Tauri desktop shell is its own cargo graph (its manifest is not a workspace
+# member — `cargo metadata` refuses a nested package that believes it lives in this
+# workspace; cargo-machete walks every nested manifest and hits exactly that).
+exclude = ["shell/src-tauri"]
+
+# digup-core: the pure-Rust engine port. The crate split mirrors ARCHITECTURE_MAP.md §3 so the
+# map stays the spec. Only `core` is implemented in Phase 1 (the rusqlite storage foundation);
+# the rest are scaffold stubs so the workspace builds end to end.
+
+[workspace.package]
+version = "0.9.4"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/Ocean572/DigUp"
+publish = false
+
+# Shared dependency versions, declared once (the repo convention from `worker/` and
+# `server/pyproject.toml`: pin, don't resolve ad-hoc per crate).
+[workspace.dependencies]
+digup-core = { path = "crates/core" }
+digup-native = { path = "crates/native" }
+digup-runtime = { path = "crates/runtime" }
+digup-services = { path = "crates/services" }
+digup-platform = { path = "crates/platform" }
+
+# `bundled` compiles the SQLite amalgamation with FTS5 + JSON1 enabled — the same feature set
+# `scripts/fetch-vendor.sh` builds into Vendor/sqlite (SQLITE_ENABLE_FTS5). A port that lacks
+# FTS5 cannot create the `fts` virtual table; the schema test proves it is present.
+rusqlite = { version = "0.41", features = ["bundled"] }
+# Feature C: SVG pictures. resvg is the Rust-native renderer (MPL-2.0; pure Rust, so the
+# crate graph carries it and Cargo's own record lands its license in the packages' notices
+# — no vendor seam). Its rasterizer tiny-skia rasterizes fixed-point: the same bytes render
+# the same pixels on every platform, which is what the engine's determinism law needs.
+resvg = "0.50"
+# #152 the pure-Rust way (user law 2026-11-28 — no new third-party C deps): camera RAW
+# (CR2/NEF/ARW/DNG/RAF/ORF/RW2) develops through `flashraw` (MIT OR Apache-2.0, pure Rust).
+# No vendor seam: the licenses ride the payload's Cargo crate graph, and its default features
+# are Rust-only (rayon + SIMD kernels + mmap + the pure-Rust ICC table); the optional GPU
+# backend stays OFF, so nothing pulls a graphics stack into the payload.
+flashraw = "0.5"
+base64 = "0.23.1"
+thiserror = "2"
+unicode-normalization = "0.1"
+unicode-general-category = "1"
+unicode-segmentation = "1"
+# #169: the legacy-encoding sniff (GBK/CP936/Big5/Shift-JIS/EUC-KR/CP1251). Pure Rust,
+# the WHATWG reference tables, no C vendor seam (MIT / Apache-2.0 / BSD-3).
+encoding_rs = "0.8"
+tempfile = "3"
+memmap2 = "0.9"
+libc = "0.2"
+walkdir = "2"
+# The windows-only NT probes the services need when libc has no answer: the
+# liveness question kill(pid,0) asks on unix (OpenProcess query-right) and the
+# parent the ParentWatch poll needs (NtQueryInformationProcess) — the gnu
+# cross-check measured that the libc crate gates OpenProcess/CloseHandle to
+# msvc only, and has no getppid, SIGBUS/SIGTRAP, or sysconf for windows.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Kernel",
+    "Win32_System_Threading",
+    "Wdk_System_Threading",
+] }
+# Phase 2 step 8b (the doc readers): the Office zips inflate with the same RFC 1951 stream miniz
+# feeds the engine (`flate2`'s pure-Rust backend), and the HTML strip needs a regex engine that
+# supports case-insensitive class-free patterns the way Foundation's `NSRegularExpression` does.
+flate2 = "1"
+regex = "1"
+# F-D (#171 era, user law 2026-11-28 — pure Rust, no new C deps): the legacy Word `.doc`
+# reader opens the OLE compound container with `cfb` (MIT, pure Rust — no vendor seam, rides
+# the payload notices via the crate graph). The FIB/piece-table decode in `word.rs` is ours.
+cfb = "0.16"
+# Phase 2 step 8c (crates/native): the vendored stb builds with `cc` — the same single translation
+# unit and the same `-w` the Swift package's CStb target uses, so decodes, resizes and writes are
+# the engine's own C code, not a Rust reimplementation of it.
+cc = "1"
+
+# Phase 2 (crates/runtime): the fp16 vector format the engine stores (`Vectors.swift`), the model
+# file pins (`ModelFiles.swift`), and the bindings for the vendored, pinned llama.cpp
+# (`scripts/build-llama.sh` → Vendor/llama). bindgen's `runtime` feature loads libclang at run time.
+half = "2"
+sha2 = "0.11"
+hex = "0.4"
+bindgen = { version = "0.73", features = ["runtime"] }
+# Faces (feature `faces`, docs/implementation/FACES.md): the pure-Rust ONNX inference the face
+# pass runs on — tract 0.23.10 (MIT/Apache-2.0 dual, the Sonos-born engine; GridSample/NMS/
+# PReLU/depthwise-conv/Resize-antialias all in-tree per the Phase-0 op audit). Opted out of the
+# `transformers` default feature: face graphs are conv nets, no LLM machinery in the payload.
+tract-onnx = { version = "0.23.10", default-features = false }
+# F-A OCR (feature `ocr`): ocrs 0.14.0 (Apache-2.0, Robert Knight) — the producer behind the
+# engine's wired `ocr` segments. Pure Rust on its OWN detection + recognition ONNX models, run by
+# rten (the same author's CPU engine), so a payload gains no C runtime binary and the OCR text a
+# file gets is identical on every platform (the index-parity law: a shared index answers the same
+# on Linux, Windows and macOS, which a Vision/CoreML producer cannot promise). ONNX-only: upstream
+# is phasing out the `.rten` model format. rten rides its DEFAULT features for `Model::load_file`
+# (mmap), and deliberately NONE of its GPU features (wgpu/metal): GPU recognition shifts float
+# scores per platform, and per-platform answers are the one thing the ⑨/⑩c bars cannot survive.
+ocrs = { version = "0.14.0", default-features = false, features = ["onnx"] }
+rten = "0.28"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+# Phase 4 (the axum server): the HTTP layer the FastAPI wrapper is replaced by. tokio is the
+# runtime the axum handlers run on; the JSON-lines helper client blocks on pipes, so its calls
+# run through `spawn_blocking` — the helper processes are the engine's, unchanged.
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "fs"] }
+# Stage 4b (media/file serving): Starlette's FileResponse etag is an MD5 over
+# "mtime-size" (measured), its last-modified is an RFC 1123 GMT date, and
+# ranged bodies stream — the etag/date/stream helpers are these three crates.
+md5 = "0.7"
+futures-util = "0.3"
+httpdate = "1"
+tokio-util = { version = "0.7", features = ["io"] }
+chrono = "0.4"

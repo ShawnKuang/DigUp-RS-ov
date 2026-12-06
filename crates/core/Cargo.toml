@@ -1,0 +1,38 @@
+[package]
+name = "digup-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "DigUp engine core (Rust port): index store, schema, search primitives. No UI."
+
+[dependencies]
+rusqlite = { workspace = true }
+# `costs.rs` (MeasuredCosts.swift): the costs.json wire contract is derived.
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+unicode-normalization = { workspace = true }
+unicode-general-category = { workspace = true }
+unicode-segmentation = { workspace = true }
+half = { workspace = true }
+memmap2 = { workspace = true }
+libc = { workspace = true }
+walkdir = { workspace = true }
+# #169: the legacy-encoding sniff (see `charset.rs`).
+encoding_rs = { workspace = true }
+flate2 = { workspace = true }
+regex = { workspace = true }
+cfb = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+# the vectors fixture test SIGKILLs its own child (the watchdog's crash shape)
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rusqlite = { workspace = true }
+unicode-segmentation = { workspace = true }
+unicode-general-category = { workspace = true }
+flate2 = { workspace = true }
