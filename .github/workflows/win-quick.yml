@@ -1,0 +1,59 @@
+# Fast Windows payload for our fork's OpenVINO-worker branch.
+# No gates, no mac/linux legs: build the Windows CLI zip so the worker integration can be
+# tested on the user's machine in ~30 minutes instead of rust-release's 4-hour chain.
+name: Win quick payload
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or SHA to build
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Payload (windows-x86_64, quick)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        with:
+          msystem: MINGW64
+          release: false
+          update: true
+          install: >-
+            make mingw-w64-x86_64-gcc mingw-w64-x86_64-meson mingw-w64-x86_64-ninja mingw-w64-x86_64-nasm
+            mingw-w64-x86_64-pkgconf mingw-w64-x86_64-zlib
+      - name: ffmpeg (MSYS2 MinGW)
+        shell: msys2 {0}
+        run: scripts/build-ffmpeg.sh
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      - name: Rust (pinned)
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o rustup.sh
+          sh rustup.sh -y -q --profile minimal --default-toolchain 1.99.1
+          rm -f rustup.sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Payload (Windows — Git bash in the MSVC environment)
+        shell: bash
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: true
+        run: |
+          export PATH="$(dirname "$(command -v cl)"):$PATH"
+          scripts/fetch-vendor.sh
+          scripts/build-llama.sh
+          scripts/rust/package-windows.sh
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: payload-windows-zip-quick
+          path: dist/*.zip
+          if-no-files-found: warn

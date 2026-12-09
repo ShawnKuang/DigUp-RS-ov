@@ -1,0 +1,460 @@
+# Stage 6 (the Rust port, user-directed override — AGENTS.md "Rust port"): build the
+# Rust engine for every platform it ships on, and publish a tagged release's artifacts
+# and update feeds. Gates first, artifacts after: the workspace suite (schema v6 byte
+# parity, the vector parity tests, the JSON-lines protocol tests) and the contract suite
+# against the Rust payload (`.github/workflows/server.yml`'s server-rust job is the same
+# bar, run per push; this job re-runs it for the tag being published, so a tag is proven
+# on its own commit, never on a neighbour's green check).
+#
+#   cargo test --workspace          schema + vectors + protocol + CLI units, the port's own gate
+#   server-test-rust + pytest -rs   0 failed, 0 SKIPPED — every SKIPPED line is a FAIL
+#   scripts/rust/package-*.sh       payload per platform, from the same commit
+#
+# By hand: `gh workflow run rust-release.yml -f ref=<branch or tag>`. A tag publish
+# (v*) additionally runs publish: the release's assets, the Homebrew formula
+# (brew install --cask …/digup keeps pointing at the release), the Tauri update feeds
+# (updates/<os>-<arch>.json, the mechanism the shell's updater reads).
+#
+# Native builds only (§11): each payload is compiled on its own architecture, inside a
+# base whose glibc is at most what the oldest target ships (Ubuntu 22.04 → glibc 2.35;
+# GitHub's ubuntu-22.04 runners are retired, so the container line carries the base).
+name: Rust release
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or tag to build
+        default: main
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gates:
+    # Ubuntu 22.04 CONTAINER — ci.yml's proven Linux pattern (apt, toolchain, tests all
+    # inside the base image). The container is measured necessity, not style: the
+    # byte-pinned media suites (engine_answers_match) pin the WAV output of the pinned
+    # 4.4.2 ffmpeg — "the same build ubuntu:22.04's /usr/bin/ffmpeg is", which is
+    # the 22.04 apt build; 24.04's apt is not, and build-ffmpeg.sh's shipping build
+    # (9.0.2) writes the WAV bytes differently (the BWF metadata chunk names the build).
+    # Vendor compiles natively here — the glibc floor of §11 comes free with the base.
+    name: Gates (Ubuntu 22.04 container)
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 120
+    steps:
+      - name: Build tools (ffmpeg = the 4.4.2 apt build the fixtures pin)
+        # The distro archive is a network leg (see ci.yml's bootstrap for the measurements): hosted
+        # runners lose Canonical's mirrors for minutes, and a retry on one mirror cannot outlast that,
+        # so this walks mirrors — Canonical, then Microsoft's Azure mirror (the runners live in Azure),
+        # then the US carrier mirror. Inline because the checkout needs git and server/ci/ci-apt.sh
+        # needs the checkout; the post-checkout legs below call the script.
+        run: |
+          # tzdata asks a debconf question (the geographic area) when apt configures it, and a CI step
+          # has no one at its stdin: the dialog falls back to Readline, asks, and the step sits until
+          # the job timeout (measured on the v0.9.3 release chain 2026-12-01, this exact step, whose
+          # package list carries tzdata). debconf answers its own defaults under noninteractive.
+          export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+          codename=$(. /etc/os-release; printf %s "$VERSION_CODENAME")
+          for base in http://archive.ubuntu.com/ubuntu http://azure.archive.ubuntu.com/ubuntu http://us.archive.ubuntu.com/ubuntu; do
+            printf 'deb %s %s main restricted universe multiverse\ndeb %s %s-updates main restricted universe multiverse\ndeb %s %s-security main restricted universe multiverse\n' \
+              "$base" "$codename" "$base" "$codename" "$base" "$codename" > /etc/apt/sources.list
+            echo "build tools: mirror $base"
+            tries=0
+            until apt-get update -q; do
+              tries=$((tries+1)); [ "$tries" -ge 3 ] && break
+              echo "apt-get update: attempt $tries failed; retrying in 20 s"; sleep 20
+            done
+            if apt-get install -y -q --no-install-recommends -o Acquire::Retries=5 \
+              ca-certificates curl git gnupg xz-utils unzip python3 binutils build-essential \
+              cmake ninja-build meson nasm pkg-config file patchelf clang libclang-dev \
+              zlib1g-dev libcurl4-openssl-dev libxml2-dev libedit2 libsqlite3-0 libz3-dev \
+              libpython3-dev tzdata yasm ffmpeg; then
+              echo "build tools done on $base"
+              exit 0
+            fi
+          done
+          echo "no mirror served $codename for the build tools"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - name: Rust (pinned — the workspace's floor is rust-version = 1.89, raised by File::try_lock; sha2 0.11 demanded 1.88)
+        run: |
+          # /opt toolchain homes, world-readable: the suite runs as an unprivileged
+          # user (see the suite step), and /root/.cargo would be 700 to it.
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o rustup.sh
+          CARGO_HOME=/opt/cargo RUSTUP_HOME=/opt/rustup sh rustup.sh -y -q --profile minimal --default-toolchain 1.99.1
+          rm -f rustup.sh
+          chmod -R a+rX /opt/cargo /opt/rustup
+          echo "/opt/cargo/bin" >> "$GITHUB_PATH"
+        shell: bash
+      - name: Vendored libraries and llama.cpp (native on the base image — glibc floor)
+        run: |
+          # CC=clang pins the toolchain the ⑩ suite's floats are pinned to: the ⑩
+          # fixtures' z values are reproduced digit-for-digit ONLY by the clang build
+          # with OpenMP OFF (GGML_OPENMP_ENABLED=OFF — clang has no libomp here); a
+          # gcc/cc build enables OpenMP, whose parallel reductions reorder the f32
+          # accumulations, and the pool means drift z by ~8e-9 (18M f64 ulps ≫ the
+          # 2-ulp floor) — measured 2026-11-15 on this repo's main tree.
+          scripts/fetch-vendor.sh
+          rm -f Vendor/llama-build/CMakeCache.txt
+          export CC=clang CXX=clang++
+          tries=0; until ./scripts/build-llama.sh; do tries=$((tries+1)); [ "$tries" -ge 3 ] && exit 1; \
+            echo "build-llama: attempt $tries failed; retrying in 30 s"; sleep 30; done
+        shell: bash
+      - name: Model files, pinned by crates/runtime/src/models.rs (server.yml's recipe)
+        run: |
+          mkdir -p "$RUNNER_TEMP/models"
+          rev=bfcd298762cc34d0357ece5ebdd31791a3a374d8
+          base=https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/$rev
+          curl -fsSL -o "$RUNNER_TEMP/models/embeddinggemma-2-Q8_0.gguf" \
+            "$base/embeddinggemma-2-Q8_0.gguf"
+          curl -fsSL -o "$RUNNER_TEMP/models/mmproj-embeddinggemma-2-Q8_0.gguf" \
+            "$base/mmproj-embeddinggemma-2-Q8_0.gguf"
+          echo "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135  $RUNNER_TEMP/models/embeddinggemma-2-Q8_0.gguf" > "$RUNNER_TEMP/pins.txt"
+          echo "c4a8a52691ecef40618438928bdf9e68379b854e24166f292592353db0aab64f  $RUNNER_TEMP/models/mmproj-embeddinggemma-2-Q8_0.gguf" >> "$RUNNER_TEMP/pins.txt"
+          sha256sum -c "$RUNNER_TEMP/pins.txt"
+        shell: bash
+      - name: Workspace suite (schema v6, vector parity, protocol, CLI units — the ⑩ suite included)
+        run: |
+          # The suite runs as an unprivileged user, measured necessity (2026-11-16):
+          # the suite pins WRITE-FAILURE refusals (pdf.rs: the render folder goes
+          # chmod 0500, the seam must answer "can't write …png" — the Swift-era engine's
+          # throw at PDF+Portable.swift:111, which the Rust port reproduces), and a container's root overrides DAC: the
+          # "unwritable" folder takes the writes, the premise is nullified, and the
+          # test's terminal panic (the fails-before pin) fires with the writes
+          # SUCCEEDING (measured on CI as root: "3 pages with 3 pictures, 3 files
+          # on disk"). Every measured suite run — the Mac, the battery host — was a
+          # normal user; the gates answer as one too. Build stays root's (chown to
+          # the suite user, toolchain homes world-readable).
+          useradd -m -d /home/ci ci
+          chown -R ci:ci "$GITHUB_WORKSPACE"
+          chmod -R a+rX "$RUNNER_TEMP/models"
+          su ci -s /bin/bash -c 'cd "$1" && HOME=/home/ci RUSTUP_HOME=/opt/rustup CARGO_HOME=/home/ci/.cargo PATH=/opt/cargo/bin:/usr/bin:/bin \
+            LD_LIBRARY_PATH="$1/Vendor/pdfium/lib:$1/Vendor/llama/lib" \
+            DIGUP_BACKENDS="$1/Vendor/llama/lib" DIGUP_MODELS="$2" DIGUP_FFMPEG=/usr/bin \
+            DIGUP_DEVICE=cpu DIGUP_THREADS=8 CARGO_NET_GIT_FETCH_WITH_CLI=true \
+            cargo test --workspace' _ "$GITHUB_WORKSPACE" "$RUNNER_TEMP/models"
+        shell: bash
+      - name: The CLI answers from its own build
+        run: ./target/debug/digup --help | sed -n '2p'
+        shell: bash
+        env:
+          # The loader needs the llama.cpp libraries (measured 2026-11-16: 127 =
+          # "libllama.so.0: cannot open shared object file" — a direct NEEDED from
+          # the efc8b9e link change; PDFium's own rpath resolves, the ggml trio
+          # rides the library path). Each CI step gets a fresh environment, so the
+          # suite step's LD_LIBRARY_PATH does not reach this one — the payload
+          # ships these libraries beside the binary; here they live in Vendor/.
+          LD_LIBRARY_PATH: ${{ github.workspace }}/Vendor/llama/lib:${{ github.workspace }}/Vendor/pdfium/lib
+
+  # The contract suite against the Rust payload, for the commit being published:
+  # the same zero-skip bar as server.yml's server-rust job, with every mount.
+  suite:
+    name: Contract suite (Rust payload)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - name: Model pins follow the engine (drift guard)
+        run: |
+          # The pin set is READ FROM server.yml, not re-typed here (measured 2026-11-25:
+          # the inline triplicate lagged at 2 entries when the face packs grew models.rs
+          # to 8, and the release suite died on its own guard at v0.9.0 run #20).
+          # server.yml's own guard is the one that keeps its pins equal to models.rs,
+          # so equality to server.yml is equality to the engine — transitively, and
+          # with no third copy to forget.
+          engine=$(grep -oE 'sha256: "[0-9a-f]{64}"' crates/runtime/src/models.rs | grep -oE '[0-9a-f]{64}' | sort)
+          ci=$(grep -oE '(^|[^0-9a-f])[0-9a-f]{64}([^0-9a-f]|$)' .github/workflows/server.yml | grep -oE '[0-9a-f]{64}' | sort -u)
+          if [ "$engine" != "$ci" ]; then
+            echo "::error::models.rs pins differ from server.yml — fix server.yml; this step follows it"
+            echo "engine: $engine"; echo "ci:     $ci"; exit 1
+          fi
+      - name: Models (the pinned GGUF files, hash-checked)
+        # MIRRORED from server.yml's model step — same files, same pins, update
+        # together with models.rs (AGENTS.md model-bump law). The suite's zero-skip
+        # bar needs every pinned model present: the faces gates skip without the
+        # packs, and a skipped contract test is a FAIL (AGENTS.md suite law).
+        run: |
+          mkdir -p "$RUNNER_TEMP/models"
+          base=https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/bfcd298762cc34d0357ece5ebdd31791a3a374d8
+          curl -fsSL -o "$RUNNER_TEMP/models/embeddinggemma-2-Q8_0.gguf" \
+            "$base/embeddinggemma-2-Q8_0.gguf"
+          curl -fsSL -o "$RUNNER_TEMP/models/mmproj-embeddinggemma-2-Q8_0.gguf" \
+            "$base/mmproj-embeddinggemma-2-Q8_0.gguf"
+          echo "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135  $RUNNER_TEMP/models/embeddinggemma-2-Q8_0.gguf" > "$RUNNER_TEMP/pins.txt"
+          echo "c4a8a52691ecef40618438928bdf9e68379b854e24166f292592353db0aab64f  $RUNNER_TEMP/models/mmproj-embeddinggemma-2-Q8_0.gguf" >> "$RUNNER_TEMP/pins.txt"
+          # The face packs (FaceModelFiles, FACES.md Phase 0 #1): user-supplied TIER
+          # weights — the suite runs the faces gates against the same pinned hashes
+          # the engine checks (resolve/main is moving, so the sha256 pins each fetch).
+          dl() { curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/models/$2" "$1"; echo "$3  $RUNNER_TEMP/models/$2" >> "$RUNNER_TEMP/pins.txt"; }
+          dl https://huggingface.co/fal/AuraFace-v1/resolve/main/scrfd_10g_bnkps.onnx scrfd_10g_bnkps.onnx 5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91
+          dl https://huggingface.co/immich-app/buffalo_s/resolve/main/recognition/model.onnx w600k_mbf.onnx 9cc6e4a75f0e2bf0b1aed94578f144d15175f357bdc05e815e5c4a02b319eb4f
+          dl https://huggingface.co/immich-app/buffalo_l/resolve/main/recognition/model.onnx w600k_r50.onnx 4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43
+          dl https://huggingface.co/yakhyo/uniface-weights/resolve/main/adaface_ir_18.onnx adaface_ir_18.onnx 6b6a35772fb636cdd4fa86520c1a259d0c41472a76f70f802b351837a00d9870
+          dl https://huggingface.co/yakhyo/uniface-weights/resolve/main/adaface_ir_50.onnx adaface_ir_50.onnx 9c0ae385d7362323c92d218de598d32e52a9130b78faac6a8a924091aca62c0b
+          dl https://huggingface.co/yakhyo/uniface-weights/resolve/main/adaface_ir_101.onnx adaface_ir_101.onnx f2eb07d03de0af560a82e1214df799fec5e09375d43521e2868f9dc387e5a43e
+          sha256sum -c "$RUNNER_TEMP/pins.txt"
+      - name: Corpus (the 15-file suite corpus; the clip needs libx264)
+        # The shared CI apt leg takes the sudo path on a runner host (server/ci/ci-apt.sh).
+        run: |
+          bash server/ci/ci-apt.sh ffmpeg
+          server/tests/corpus/build.sh
+          test -f server/tests/corpus/media/clips/scenes.mp4
+      - name: Build the test image (Rust payload)
+        run: |
+          DOCKER_BUILDKIT=1 docker build --target server-test-rust \
+            -f server/docker/Dockerfile -t digup-server-test-rust:ci .
+      - name: The suite (0 failed, 0 skipped)
+        run: |
+          mkdir -p "$RUNNER_TEMP/index"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE/server/tests/corpus/media:/corpus:ro" \
+            -v "$GITHUB_WORKSPACE/server/tests/corpus:/corpus-root:ro" \
+            -v "$RUNNER_TEMP/models:/models:ro" \
+            -v "$RUNNER_TEMP/index:/index" \
+            digup-server-test-rust:ci /srv/server/.venv/bin/pytest -rs 2>&1 | tee "$RUNNER_TEMP/suite.log"
+          # pytest's own exit code rides PIPESTATUS — `| tee` answers zero and the
+          # greps below read the LOG, so failures cannot fail this step without
+          # this line (server.yml law 4c34a08: run #68 logged 3 failed on a job
+          # that reported success; the v0.9.0 release suite ran under this same
+          # mask — a red suite now exits red HERE too, with the number named).
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::pytest exited $rc — a red suite is red on the release chain"
+            grep -E '^(FAILED|[0-9]+ failed)' "$RUNNER_TEMP/suite.log" | head -10
+            exit "$rc"
+          fi
+          if grep -qE '^(SKIPPED|tests/.*SKIPPED)' "$RUNNER_TEMP/suite.log"; then
+            echo "::error::a test SKIPPED in CI — the suite self-skipping is a green-by-construction lie"
+            grep -E 'SKIPPED' "$RUNNER_TEMP/suite.log" | head -20
+            exit 1
+          fi
+          grep -qE '[0-9]+ passed' "$RUNNER_TEMP/suite.log"
+
+  packages:
+    name: Payload (${{ matrix.name }})
+    needs: [gates, suite]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            runs-on: ubuntu-24.04
+            container: ubuntu:22.04
+            script: scripts/rust/package-linux.sh
+          - name: linux-aarch64
+            runs-on: ubuntu-24.04-arm
+            container: ubuntu:22.04
+            script: scripts/rust/package-linux.sh
+          - name: macos-universal
+            runs-on: macos-26
+            script: scripts/rust/package-macos.sh
+          - name: windows-x86_64
+            runs-on: windows-latest
+            script: scripts/rust/package-windows.sh
+    runs-on: ${{ matrix.runs-on }}
+    # The matrix's container is a JOB property — it applies only when the job names
+    # it (measured 2026-11-16: linux legs ran on the ubuntu-24.04 HOST, apt-get died
+    # on the root lock, and the glibc floor of §11 silently broke). null (macOS,
+    # Windows) = the plain host runner, exactly as those legs need.
+    container: ${{ matrix.container }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - name: Build tools (Linux)
+        if: ${{ startsWith(matrix.name, 'linux') }}
+        # The shared CI apt leg (mirrors + retries), post-checkout so the script is on disk. The Linux
+        # payload legs run in Ubuntu containers only — the script refuses a non-Ubuntu image loudly.
+        run: bash server/ci/ci-apt.sh ca-certificates curl git gnupg xz-utils unzip python3 binutils build-essential cmake ninja-build meson nasm pkg-config patchelf file zlib1g-dev libcurl4-openssl-dev libxml2-dev libedit2 libsqlite3-0 libz3-dev libpython3-dev tzdata libgomp1 clang libclang-dev libssl-dev
+      - name: Build tools (macOS — the image carries make/ninja/nasm/pkg-config/zlib, not meson)
+        # Measured 2026-11-16: the first macOS payload run reached
+        # scripts/build-ffmpeg.sh and died at "meson: command not found"
+        # (exit 127). The script's asked-for list: a C compiler, make,
+        # meson, ninja, pkg-config, zlib headers, nasm — the macos-26
+        # image has all of them except meson, so only meson is installed.
+        if: startsWith(matrix.name, 'macos')
+        shell: bash
+        run: brew install meson
+      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        if: matrix.name == 'windows-x86_64'
+        with:
+          msystem: MINGW64
+          release: false   # the runner's own MSYS2
+          update: true
+          install: >-
+            make mingw-w64-x86_64-gcc mingw-w64-x86_64-meson mingw-w64-x86_64-ninja mingw-w64-x86_64-nasm
+            mingw-w64-x86_64-pkgconf mingw-w64-x86_64-zlib
+      - name: ffmpeg (MSYS2 MinGW — packages.yml's proven Windows seeding)
+        if: matrix.name == 'windows-x86_64'
+        shell: msys2 {0}
+        run: scripts/build-ffmpeg.sh
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        if: matrix.name == 'windows-x86_64'
+      - name: Rust (pinned)
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o rustup.sh
+          sh rustup.sh -y -q --profile minimal --default-toolchain 1.99.1
+          rm -f rustup.sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          if [ "${{ startsWith(matrix.name, 'macos') }}" = "true" ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+      - name: Payload (unix — vendor seeding, then the script, in the base image's toolchain)
+        if: matrix.name != 'windows-x86_64'
+        shell: bash
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: true
+          # The macOS seeding must match the payload script's requests: a fat PDFium
+          # (fetch-vendor) and a fat libllamacpp.a (build-llama) — an arm64-only C set
+          # makes the x86_64 half of the universal payload fail to link (measured 2026-11-17).
+          DIGUP_UNIVERSAL: ${{ startsWith(matrix.name, 'macos') && '1' || '' }}
+        run: |
+          scripts/fetch-vendor.sh
+          scripts/build-llama.sh
+          ${{ matrix.script }}
+      - name: Payload (Windows — Git bash in the MSVC environment, the loader's own-folder rule)
+        if: matrix.name == 'windows-x86_64'
+        shell: bash
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: true
+        run: |
+          # MSVC's tools before Git's: Git's /usr/bin/link (coreutils) would stand in for link.exe.
+          export PATH="$(dirname "$(command -v cl)"):$PATH"
+          scripts/fetch-vendor.sh
+          scripts/build-llama.sh
+          scripts/rust/package-windows.sh
+      - name: The glibc floor of §11 (the payload is built in 22.04 and asks 2.35)
+        if: startsWith(matrix.name, 'linux')
+        shell: bash
+        run: |
+          newest=$( (objdump -T dist/*/payload/digup dist/*/payload/digup-server 2>/dev/null || true) \
+            | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          echo "newest glibc asked for: $newest"
+          [ -n "$newest" ] && [ "$(printf '%s\n' "$newest" GLIBC_2.35 | sort -V | tail -1)" = GLIBC_2.35 ]
+      - name: The packaged CLI answers
+        shell: bash
+        run: |
+          set -eu
+          smoke=$(mktemp -d)
+          if [ "${{ startsWith(matrix.name, 'windows') }}" = "true" ]; then
+            unzip -q dist/*.zip -d "$smoke"
+          else
+            tar -xzf dist/*.tar.gz -C "$smoke"
+          fi
+          exe=$(find "$smoke" \( -name digup -o -name digup.exe \) -type f | head -1)
+          "$exe" --help | sed -n '2p'
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        # The tarball upload is the linux/macos shape; windows builds a zip
+        # (the next step) — measured 2026-11-17: the ungated glob made the
+        # windows leg die at "No files were found with the provided path:
+        # dist/*.tar.gz" right AFTER its payload step passed.
+        if: ${{ matrix.name != 'windows-x86_64' }}
+        with:
+          name: payload-${{ matrix.name }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+      - name: Payload (zip, Windows)
+        if: ${{ matrix.name == 'windows-x86_64' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: payload-windows-zip
+          path: dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish a tagged release
+    needs: packages
+    if: ${{ github.event_name == 'release' }}
+    runs-on: ubuntu-24.04
+    # Release-asset uploads need contents:write — the top-level permissions block is the
+    # workspace's tight contents:read default, and the token it hands this job answers
+    # HTTP 403 "Resource not accessible by integration" at uploads.github.com (measured
+    # on the v0.8.0 publish 2026-11-18: gates, suite, and all four payload tiles green,
+    # gh release upload refused). The job-level grant is the whole fix: only this job
+    # writes the release.
+    permissions:
+      contents: write
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: payload-*
+          path: payloads
+          merge-multiple: true
+      - name: The payloads, onto the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          shopt -s nullglob
+          for file in payloads/*; do
+            gh release upload "$TAG" "$file" --clobber
+          done
+      # The Homebrew formula for the engine CLI (`brew install ocean572/tap/digup`):
+      # a tarball of the payload, its sha256 computed here so a bump updates one line.
+      # The tap repo and its token are the same shape as .github/workflows/homebrew.yml.
+      - name: Homebrew formula (engine CLI), pushed to the tap
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -eu
+          [ -n "${TAP_TOKEN:-}" ] || { echo "no HOMEBREW_TAP_TOKEN secret — the formula step is inert; brew needs the tap repo + token"; exit 0; }
+          version=${TAG#v}
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          sha() { sha256sum "$1" | cut -d" " -f1; }
+          linux_x86=$(ls payloads/digup-*-linux-x86_64.tar.gz | head -1)
+          linux_arm=$(ls payloads/digup-*-linux-aarch64.tar.gz | head -1)
+          macos=$(ls payloads/digup-*-macos-universal.tar.gz | head -1)
+          mkdir -p formula
+          cat > formula/digup.rb <<RB
+          class Digup < Formula
+            desc "DigUp engine: local semantic search over your files (Rust core)"
+            homepage "https://github.com/$GITHUB_REPOSITORY"
+            version "$version"
+            on_macos do
+              url "$base/$(basename "$macos")"
+              sha256 "$(sha "$macos")"
+            end
+            on_linux do
+              on_intel do
+                url "$base/$(basename "$linux_x86")"
+                sha256 "$(sha "$linux_x86")"
+              end
+              on_arm do
+                url "$base/$(basename "$linux_arm")"
+                sha256 "$(sha "$linux_arm")"
+              end
+            end
+            def install
+              prefix.install Dir["payload/*"]
+              bin.install_symlink "digup", "digup-server"
+            end
+          end
+          RB
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/ocean572/homebrew-tap.git" tap
+          git -C tap config user.name "github-actions[bot]"
+          git -C tap config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mkdir -p tap/Formula
+          cp formula/digup.rb tap/Formula/digup.rb
+          git -C tap add -A
+          if git -C tap diff --cached --quiet; then echo "Formula/digup.rb already at $version"; else
+            git -C tap commit -m "digup $version (Rust core)"
+            git -C tap push
+          fi

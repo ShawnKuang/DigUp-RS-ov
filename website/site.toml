@@ -1,0 +1,189 @@
+# Facts and settings for DigUp's website (the DigUp-RS project).
+#
+# Anything that appears on more than one page lives here, so a change is one edit. Templates read it as `site.…`,
+# and Markdown pages can use `{{ site.model.download }}` and the like. Versions, file sizes and dates of the current
+# releases are not here: the build reads them from GitHub Releases (`latest.mac.version` and so on).
+
+name = "DigUp"
+tagline = "Describe it. Dig it up."
+description = "Search the files on your computer by what's in them. DigUp runs Google DeepMind's EmbeddingGemma 2 locally — engine, REST API and MCP server in pure Rust — and finds the photo, the PDF page, the minute in a recording or the moment in a video. Free and open source."
+
+# Where the site is served: GitHub Pages for the DigUp-RS repository.
+base_url = "https://ocean572.github.io"
+base_path = "/DigUp-RS/"
+
+repo = "Ocean572/DigUp-RS"
+github = "https://github.com/Ocean572/DigUp-RS"
+releases = "https://github.com/Ocean572/DigUp-RS/releases"
+issues = "https://github.com/Ocean572/DigUp-RS/issues"
+new_issue = "https://github.com/Ocean572/DigUp-RS/issues/new/choose"
+security_report = "https://github.com/Ocean572/DigUp-RS/security/advisories/new"
+advisories = "https://github.com/Ocean572/DigUp-RS/security/advisories"
+org = "Ocean572"
+org_url = "https://github.com/Ocean572"
+# DigUp was originally created by Abdur Rahim; this repository is the pure-Rust port, kept byte-compatible with it.
+upstream = "https://github.com/ARahim3/DigUp"
+author = "Abdur Rahim"
+author_url = "https://arahim.dev/"
+
+[model]
+name = "EmbeddingGemma 2"
+by = "Google DeepMind"
+url = "https://huggingface.co/google/embeddinggemma-2"
+gguf = "ggml-org/embeddinggemma-2-GGUF"
+gguf_url = "https://huggingface.co/ggml-org/embeddinggemma-2-GGUF"
+license = "Apache 2.0"
+released = "October 2026"
+params = "740M"
+dims = "768"
+languages = "more than 100"
+download = "865 MB"
+text_part = "310 MB"
+encoders = "555 MB"
+text_file = "embeddinggemma-2-Q8_0.gguf"
+mmproj_file = "mmproj-embeddinggemma-2-Q8_0.gguf"
+revision = "bfcd298762cc34d0357ece5ebdd31791a3a374d8"
+
+# The product video (YouTube). The site loads it from youtube-nocookie.com only when someone chooses to watch it.
+[video]
+id = "_ZXsHBiDimk"
+title = "DigUp: search your Mac by what’s in your files, with EmbeddingGemma 2"
+url = "https://www.youtube.com/watch?v=_ZXsHBiDimk"
+embed = "https://www.youtube-nocookie.com/embed/_ZXsHBiDimk"
+uploaded = "2026-10-11T02:08:03-07:00"
+duration = "PT1M0S"
+length = "1:00"
+description = "Search the files on your Mac by what’s in them. DigUp runs Google DeepMind’s EmbeddingGemma 2 on your Mac, so you can describe what you remember and land right on it."
+
+[requirements]
+mac = "a Mac — the universal builds cover Apple Silicon and Intel"
+windows = "64-bit Windows 10 or 11"
+linux = "a 64-bit Intel or AMD processor: Ubuntu 22.04, Debian 12 or Mint 21+ for the .deb, an AppImage for most distributions, or the CLI tarballs anywhere"
+
+[shortcut]
+mac = "⇧⌘Space"
+other = "Ctrl+Shift+Space"
+
+# Where things live. The CLI's index default is the same shape on every platform ($XDG_DATA_HOME when set);
+# the model folder follows the platform unless DIGUP_MODELS names one. The server takes all of it from
+# the environment (DIGUP_INDEX_DIR, DIGUP_MODELS_DIR, DIGUP_CONFIG_DIR) — see the server docs.
+[paths]
+index = "~/.local/share/digup/index"
+mac_models = "~/Library/Application Support/DigUp/Models"
+windows_models = "%LOCALAPPDATA%\\DigUp\\Models"
+linux_models = "~/.local/share/digup/Models"
+models_env = "DIGUP_MODELS"
+
+[editors]
+all = "VS Code, Cursor, Windsurf, VSCodium, Zed, Sublime Text, Notepad++, gedit and the JetBrains IDEs (IntelliJ IDEA, PyCharm, WebStorm, GoLand, CLion, RustRover, Rider)"
+
+[docs]
+# The sidebar's groups, in order. Each page names its group in its front matter.
+sections = ["Get started", "Search", "Your files", "Help", "Reference", "Under the hood", "Project"]
+edit_base = "https://github.com/Ocean572/DigUp-RS/edit/main/website/content/"
+
+[[nav]]
+label = "Features"
+href = "#features"
+home_only = true
+
+[[nav]]
+label = "Docs"
+href = "docs/"
+
+[[nav]]
+label = "Help"
+href = "docs/troubleshooting/"
+
+[[nav]]
+label = "Changelog"
+href = "changelog/"
+
+# The platform cards on the home page and the download page.
+[platforms.mac]
+name = "Mac"
+lives = "A desktop app, plus the digup command in a terminal"
+gpu = "Runs the model on your machine — GPU where it's supported (Metal), otherwise the processor."
+notes = [
+  "The universal app and the CLI tarball cover Apple Silicon and Intel.",
+  "Text inside screenshots and scanned pages is searchable too, once you download the small OCR weights.",
+]
+
+[platforms.windows]
+name = "Windows"
+lives = "A desktop app, plus the digup command in a terminal"
+gpu = "The app runs the model on the graphics card (Vulkan) when that's faster, otherwise the processor; the command runs on the processor."
+notes = [
+  "An installer that needs no admin rights.",
+  "The CLI ships as a zip you extract anywhere.",
+]
+
+[platforms.linux]
+name = "Linux"
+lives = "A desktop app, plus the digup command in a terminal"
+gpu = "The app runs the model on the graphics card (Vulkan) when that's faster, otherwise the processor; the command runs on the processor. The server image comes with CUDA for NVIDIA cards."
+notes = [
+  "A .deb for Ubuntu, Debian and Mint, an AppImage for the rest, and CLI tarballs for x86_64 and aarch64.",
+  "The same engine runs as a server: REST API, MCP and a web UI in one container.",
+]
+
+# What's the same and what differs, on the download page. A cell of "yes" shows a check, "no" a dash.
+[[compare]]
+what = "Search by meaning: photos, screenshots, PDFs, documents, spreadsheets, slides, audio and video"
+mac = "yes"
+windows = "yes"
+linux = "yes"
+
+[[compare]]
+what = "Exact words in file names and document text"
+mac = "yes"
+windows = "yes"
+linux = "yes"
+
+[[compare]]
+what = "Text inside screenshots and scanned PDF pages"
+mac = "yes, after a one-time OCR download"
+windows = "yes, after a one-time OCR download"
+linux = "yes, after a one-time OCR download"
+
+[[compare]]
+what = "Code search, opened at the line in your editor"
+mac = "yes"
+windows = "yes"
+linux = "yes"
+
+[[compare]]
+what = "Runs as a server: REST API, MCP and a web UI"
+mac = "yes, with Docker"
+windows = "yes, with Docker"
+linux = "yes"
+
+[[compare]]
+what = "Videos and recordings open at the moment in"
+mac = "VLC, mpv"
+windows = "VLC, mpv, MPC-HC"
+linux = "VLC, mpv"
+
+[[compare]]
+what = "PDFs open at the page in"
+mac = "Acrobat, a browser"
+windows = "SumatraPDF, Acrobat, a browser"
+linux = "Evince, Okular, Papers, a browser"
+
+[[compare]]
+what = "Updates"
+mac = "One click, in the app"
+windows = "One click, in the app"
+linux = "One click, in the app"
+
+[[compare]]
+what = "Search shortcut"
+mac = "⇧⌘Space"
+windows = "Ctrl+Shift+Space"
+linux = "Ctrl+Shift+Space (on Wayland, set it in the desktop's keyboard settings)"
+
+[[compare]]
+what = "Status"
+mac = "App, CLI and server: stable"
+windows = "App, CLI and server: stable"
+linux = "App, CLI and server: stable"
