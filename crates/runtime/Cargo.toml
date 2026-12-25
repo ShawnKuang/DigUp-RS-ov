@@ -1,0 +1,80 @@
+[package]
+name = "digup-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "EmbeddingGemma 2 on the vendored llama.cpp (Rust port): 768×fp16 embedder, device choice."
+
+[dependencies]
+digup-core = { workspace = true }
+# The Indexer's prepare stage reads files through the C-backed readers (stb pictures, PDFium
+# pages, ffmpeg media) — the same seams the Swift engine's prepare runs on Linux.
+digup-native = { workspace = true }
+half = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+# The OpenVINO worker adapter decodes its JSON-lines float32 payloads (openvino_worker.rs).
+base64 = { workspace = true }
+thiserror = { workspace = true }
+serde_json = { workspace = true }
+unicode-segmentation = { workspace = true }
+# Faces (FACES.md): the tract ONNX engine behind the `faces` feature — CPU-only inference,
+# zero C runtime binaries (the payload stays lean). Default payload builds never enable it.
+tract-onnx = { workspace = true, optional = true }
+# F-A OCR: ocrs + its rten runtime, behind the `ocr` feature. Same posture as `faces`: a feature
+# a payload chooses, CPU-only, no C runtime binary. The engine's own decoded RGB reaches ocrs as
+# packed row-major bytes (`RgbImage` → `ImageSource::from_bytes`), so no tensor type is in the
+# engine's way and no image codec joins the payload.
+ocrs = { workspace = true, optional = true }
+rten = { workspace = true, optional = true }
+
+[features]
+faces = ["dep:tract-onnx"]
+ocr = ["dep:ocrs", "dep:rten"]
+
+[build-dependencies]
+bindgen = { workspace = true }
+
+[package.metadata.cargo-machete]
+# build.rs runs bindgen over Vendor/llama/include (the ffi module is its generated
+# output); cargo-machete analyzes src/, not build scripts, so it cannot see the only
+# user of this build-dependency.
+ignored = ["bindgen"]
+
+[dev-dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+# The ⑨ index suite: rebuilds the corpus (sha2), stamps mtimes (libc), replays the engine's
+# dumps through rusqlite, decodes fp16 vectors (half), and works in a temp folder (tempfile).
+libc = { workspace = true }
+rusqlite = { workspace = true }
+tempfile = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+half = { workspace = true }
+
+# Face examples (FACES.md): auto-discovery compiles them under a bare `--all-targets`
+# gate, and tract lives behind the `faces` feature — `required-features` makes a
+# feature-less CI run skip them cleanly ("Skipping the target"), and a
+# `--features faces` build compiles them as before.
+[[example]]
+name = "face_spike"
+required-features = ["faces"]
+[[example]]
+name = "face_embed_crops"
+required-features = ["faces"]
+
+# F-A: the producer's measurement probe (`ocr::sample_screen`, the fixtures' ocr_chars bars).
+# `required-features` keeps a feature-less `--all-targets` gate from compiling it, as the face
+# examples' entries do.
+[[example]]
+name = "ocr_probe"
+required-features = ["ocr"]
+
+# F-A A3: the scanned page's yield at the engine's render budgets (`pdf::render_preview` +
+# `ocr::text_of`), the number the backfill wave's value is measured on.
+[[example]]
+name = "ocr_pages"
+required-features = ["ocr"]

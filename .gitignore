@@ -1,0 +1,136 @@
+/Vendor
+# Build output
+/Vendor/
+
+# Dev runs: their indexes, models and settings
+.dev/
+
+# Python: the reference worker's environment
+worker/.venv/
+server/.venv/
+__pycache__/
+*.pyc
+
+# Your signing identity for local builds (see build.sh)
+.sign-id
+
+# Evals that name your own files
+evals/*.local.json
+
+.DS_Store
+
+# The Tauri shell (shell/): Cargo builds and the schemas tauri-build writes
+shell/src-tauri/target/
+shell/src-tauri/gen/
+# What scripts/package-*.sh gather for the packages
+shell/src-tauri/helper/
+shell/src-tauri/THIRD-PARTY-NOTICES.txt
+server/tests/corpus/media/videos/
+server/tests/corpus/media/clips/
+server/tests/corpus/media/index/
+server/tests/corpus/media/models/
+server/data/
+.pytest_cache/
+
+# Compose bind-mount folders (runtime state, never in git)
+deploy/data/
+server/tests/corpus/proof/
+server/tests/corpus2/media/
+.playwright-mcp/
+
+# CI vendor seeding (server.yml): the host cache copied into the build context. Its
+# .gitkeep is tracked (the Dockerfile's COPY needs the folder); a copied Vendor never is.
+.ci-vendor/*
+!.ci-vendor/.gitkeep
+
+# Local agent working notes (see the file itself): a dev aid, not part of the PR
+AGENTS.md
+.agent-journal.md
+session-*.md
+ROADMAP.md
+docs/implementation/perf-audit.md
+
+# Model weights NEVER live in this repository (user, standing 2026-11-25 — copyright).
+# The embedding pair + the six face packs ship from HuggingFace: the app downloads
+# them on the user's OWN machine, gated on model choice + explicit consent
+# (faces-consent.json; the engine gates the same), and CI fetches the same pinned
+# files into runner temp (destroyed with the job). Nothing model-shaped is ever
+# committed, published, or attached to a release. The .bin fixtures under
+# crates/native/tests/fixtures are synthetic parity data, not weights.
+*.gguf
+*.onnx
+SHA256SUMS
+
+# The architecture map (Rust-port survey): a local working doc, not part of the PR
+docs/ARCHITECTURE_MAP.md
+
+# ghcr pull-and-run scratch stack (compose state, index, job logs) — same category as deploy/data
+deploy/data-ghcr/
+
+# stage-13 app-targets demo scratch stack (compose state, index, job logs)
+deploy/data-demo/
+# rust test stack bind dirs (compose .rust.yml demo)
+deploy/data-rust/
+
+# The Lit + Vite frontend (user brief 2026-11-08): npm install and the build output are
+# host artifacts — dist is produced in the Dockerfile's frontend-builder stage and baked
+# into the Rust server image; a host copy is only for `npm run dev`/local preview
+# (and the `DIGUP_UI_DIST` bind for the fast UI loop).
+server/ui/dist/
+server/ui/node_modules/
+
+# The Rust workspace (digup-core port): cargo build output. Cargo.lock is committed (the
+# workspace ships binaries — cli + server — so the lockfile is part of a reproducible build).
+/target/
+**/*.rs.bk
+
+# The Rust packaging scripts' staging and artifacts (scripts/rust/package-linux.sh):
+# built payloads, like every other package folder, are working artifacts, never git.
+dist/
+
+# A box's own compose overlay (the bench stack's local file): it names the machine's real
+# paths and mounts — personal data, like every other deploy/data*/ shape. Local-only by design.
+deploy/docker-compose.rust.yml
+
+# The CUDA-flavored Vendor tree for the app's GPU payload (Gate B flavor on disk,
+# built in the CUDA 11.8 devel container): a working artifact, like Vendor/.
+/Vendor-cuda/
+
+# Staged CUDA runtime libraries for the GPU payload (cp -a'd from the CUDA runtime
+# base per gpu-handoff.md §4): a working artifact, like Vendor/.
+/cuda-libs/
+/cuda-libs118/
+
+# CUDA 11.8 flavored Vendor tree + staged libs (the Gate B recipe on disk, built
+# in the 11.8 devel container — the flavor the host's 580 driver pairs with):
+# working artifacts, like Vendor/.
+/Vendor-cuda118/
+
+# The shell-graph target bind: a SYMLINK named target. `.gitignore` above has `/target/`, a
+# DIRECTORY pattern — git treats a symlink-to-a-dir as a FILE, so it is not covered, and
+# `git add -A` ships a local path into the pushed history (measured 2026-11-26: one commit
+# carried a `target` symlink pointing into a home folder). Bare `/target` covers the symlink
+# form too.
+/target
+
+# Dated local progress logs (the user's round-run files: 2026-11-28-ROADMAP-RUN.md and its
+# future siblings). Local working notes, same family as AGENTS.md/.agent-journal.md.
+20??-??-??-*.md
+
+# Test fixtures + vendor binaries (user's standing rule, 2026-11-28): the env-gated suites
+# read camera-RAW, tiled-TIFF, legacy-Word and SVG sample fixtures from folders OUTSIDE git
+# (this box uses /tmp/opencode), and vendor tools are built outside the tree. Tests fetch
+# NOTHING from the network; every build-time download is hash-pinned in
+# scripts/vendor-checksums.json. scripts/gate-staged.sh enforces this on the staged tree.
+# Files already tracked are unaffected by these patterns (the app icons, the byte-pinned
+# crates/runtime/tests/fixtures/index-photo-gray.tif); adopting a NEW fixture into the
+# pinned corpus on purpose is `git add -f` + a line in the gate's exception list.
+*.doc
+*.tif
+*.tiff
+rawfix/
+svgfix/
+docfix/
+decodefix/
+# A stray antiword binary in the tree (the F-D fallback experiment; Vendor/ is ignored).
+/antiword
